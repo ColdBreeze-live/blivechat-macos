@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="referrer" content="no-referrer">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>小晴Cold 紧凑弹幕条</title>
+  <script src="./blcsdk.js"></script>
+  <style>
+    :root {
+      --bg: rgba(20, 23, 25, .88);
+      --card: rgba(31, 28, 42, .94);
+      --card-soft: rgba(43, 37, 55, .94);
+      --line: rgba(255, 255, 255, .16);
+      --text: #fffaf4;
+      --muted: #c9c1cc;
+      --purple: #b99aff;
+      --pink: #ff86bd;
+      --gold: #ffd76e;
+      --acid: #d9ff55;
+      --font: "PingFang SC", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; min-height: 100%; margin: 0; }
+    body {
+      overflow: hidden;
+      color: var(--text);
+      font-family: var(--font);
+      background:
+        radial-gradient(circle at 30% 20%, rgba(217, 255, 85, .12), transparent 42%),
+        linear-gradient(180deg, rgba(20, 23, 25, .96), rgba(20, 23, 25, .985));
+    }
+
+    #stream {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      height: 100vh;
+      min-height: 100vh;
+      padding: 10px 8px 18px;
+      overflow-y: auto;
+      overflow-x: hidden;
+      scrollbar-width: none;
+    }
+
+    #stream::-webkit-scrollbar { display: none; }
+
+    .message {
+      display: grid;
+      grid-template-columns: 30px minmax(0, 1fr);
+      gap: 8px;
+      align-items: start;
+      animation: appear .18s ease-out both;
+    }
+
+    .avatar {
+      width: 30px;
+      height: 30px;
+      margin-top: 2px;
+      border: 1px solid rgba(255,255,255,.22);
+      border-radius: 50%;
+      object-fit: cover;
+      background: rgba(255,255,255,.13);
+    }
+
+    .message-content { min-width: 0; }
+
+    .meta {
+      display: inline-flex;
+      align-items: center;
+      max-width: 100%;
+      margin: 0 0 3px;
+      padding: 3px 8px;
+      border: 1px solid var(--line);
+      border-radius: 7px;
+      background: rgba(20, 23, 25, .9);
+      color: var(--muted);
+      font-size: 13px;
+      font-weight: 700;
+      line-height: 1.2;
+    }
+
+    .message.owner .meta { color: var(--pink); }
+    .message.moderator .meta { color: var(--purple); }
+    .message.member .meta { color: var(--gold); }
+
+    .body {
+      display: inline-block;
+      max-width: 100%;
+      padding: 7px 10px;
+      border: 1px solid var(--line);
+      border-left: 3px solid var(--purple);
+      border-radius: 4px 11px 11px 11px;
+      background: linear-gradient(135deg, var(--card-soft), var(--card));
+      color: var(--text);
+      font-size: 15px;
+      font-weight: 600;
+      line-height: 1.4;
+      overflow-wrap: anywhere;
+      white-space: pre-wrap;
+    }
+
+    .owner .body { border-left-color: var(--pink); }
+    .moderator .body { border-left-color: var(--purple); }
+    .member .body { border-left-color: var(--gold); }
+
+    .body img {
+      max-width: 100%;
+      height: 22px;
+      vertical-align: middle;
+      object-fit: contain;
+    }
+
+    .body img.large { height: 56px; }
+
+    .special {
+      display: grid;
+      grid-template-columns: 38px minmax(0, 1fr);
+      gap: 10px;
+      align-items: center;
+      width: 100%;
+      padding: 10px;
+      border: 1px solid rgba(255, 215, 110, .5);
+      border-radius: 13px;
+      background: linear-gradient(135deg, rgba(68,49,28,.97), rgba(35,28,37,.97));
+      animation: appear .18s ease-out both;
+    }
+
+    .special .avatar { width: 38px; height: 38px; margin: 0; }
+    .special-title { color: var(--gold); font-size: 13px; font-weight: 800; }
+    .special-text { margin-top: 3px; color: var(--text); font-size: 15px; font-weight: 700; line-height: 1.35; }
+    .special-text small { color: var(--muted); font-size: 12px; font-weight: 500; }
+
+    .empty {
+      display: grid;
+      min-height: 100vh;
+      place-items: center;
+      color: rgba(255,255,255,.35);
+      font-size: 13px;
+    }
+
+    @keyframes appear {
+      from { opacity: 0; transform: translateY(5px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+  </style>
+</head>
+<body>
+  <main id="stream"><div class="empty">等待弹幕…</div></main>
+  <script>
+    (() => {
+      const root = document.getElementById('stream');
+      const nodes = new Map();
+      const TYPE_TEXT = 0;
+      const TYPE_GIFT = 1;
+      const TYPE_MEMBER = 2;
+      const TYPE_SUPER_CHAT = 3;
+
+      const esc = value => String(value ?? '')
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;')
+        .replaceAll('"', '&quot;')
+        .replaceAll("'", '&#039;');
+
+      const authorClass = type => ({1: 'member', 2: 'moderator', 3: 'owner'}[type] || 'normal');
+      const debugMessages = new Set(['Connecting', 'Connected and authenticating', 'Disconnected', 'Scheduling reconnection', 'Receiving message timed out']);
+      const isDebugMessage = msg => msg.authorName === 'blivechat' && debugMessages.has(String(msg.content || '').trim());
+      const clearEmpty = () => root.querySelector('.empty')?.remove();
+      const scrollBottom = () => requestAnimationFrame(() => { root.scrollTop = root.scrollHeight; });
+
+      function contentHtml(msg) {
+        if (!Array.isArray(msg.contentParts)) return esc(msg.content || '');
+        return msg.contentParts.map(part => {
+          if (part.type === 1 && part.url) {
+            const large = Number(part.height || 0) >= 100 ? ' large' : '';
+            return `<img class="${large.trim()}" src="${esc(part.url)}" alt="${esc(part.text || '')}">`;
+          }
+          return esc(part.text || '');
+        }).join('');
+      }
+
+      function makeText(msg) {
+        const el = document.createElement('article');
+        el.className = `message ${authorClass(msg.authorType)}`;
+        el.dataset.id = msg.id;
+        el.innerHTML = `
+          <img class="avatar" src="${esc(msg.avatarUrl)}" alt="">
+          <div class="message-content">
+            <div class="meta">${esc(msg.authorName)}</div>
+            <div class="body">${contentHtml(msg)}</div>
+          </div>`;
+        return el;
+      }
+
+      function makeSpecial(msg) {
+        const el = document.createElement('article');
+        el.className = 'special';
+        el.dataset.id = msg.id;
+        let title = esc(msg.authorName);
+        let body = '';
+        if (msg.type === TYPE_GIFT) {
+          body = `${esc(msg.giftName || '礼物')} × ${esc(msg.num || 1)} <small>¥${esc(msg.price || 0)}</small>`;
+        } else if (msg.type === TYPE_MEMBER) {
+          title += ' · 新舰长';
+          body = `感谢加入直播间${msg.num > 1 ? ` · ${esc(msg.num)}${esc(msg.unit || '月')}` : ''}`;
+        } else {
+          body = `${esc(msg.content || '')}${msg.price ? ` <small>¥${esc(msg.price)}</small>` : ''}`;
+        }
+        el.innerHTML = `
+          <img class="avatar" src="${esc(msg.avatarUrl)}" alt="">
+          <div><div class="special-title">${title}</div><div class="special-text">${body}</div></div>`;
+        return el;
+      }
+
+      function addMsg(msg) {
+        if (isDebugMessage(msg)) return;
+        clearEmpty();
+        const el = msg.type === TYPE_TEXT ? makeText(msg) : makeSpecial(msg);
+        const old = nodes.get(msg.id);
+        if (old) old.replaceWith(el);
+        else root.appendChild(el);
+        nodes.set(msg.id, el);
+        while (nodes.size > 200) {
+          const first = nodes.keys().next().value;
+          nodes.get(first)?.remove();
+          nodes.delete(first);
+        }
+        scrollBottom();
+      }
+
+      function historyToMessage(record) {
+        const meta = record.meta || {};
+        const type = {text: TYPE_TEXT, gift: TYPE_GIFT, member: TYPE_MEMBER, super_chat: TYPE_SUPER_CHAT}[record.kind] ?? TYPE_TEXT;
+        let contentParts = [];
+        if (type === TYPE_TEXT) {
+          if (Number(meta.content_type) === 1 && meta.content_type_params?.url) {
+            contentParts = [{type: 1, text: record.content || '', url: meta.content_type_params.url, width: 0, height: 0}];
+          } else {
+            contentParts = [{type: 0, text: record.content || ''}];
+          }
+        }
+        return {
+          id: record.message_id || `history-${record.id}`,
+          type,
+          authorName: record.author_name || '匿名',
+          authorType: Number(record.author_type || 0),
+          privilegeType: Number(record.privilege_type || 0),
+          avatarUrl: meta.avatar_url || '',
+          content: record.content || '',
+          contentParts,
+          giftName: meta.gift_name || '礼物',
+          num: meta.num || 1,
+          price: meta.price || 0,
+          unit: meta.unit || '月',
+          translation: record.translation || '',
+        };
+      }
+
+      async function loadHistory() {
+        try {
+          const response = await fetch('http://127.0.0.1:8768/api/history?limit=160', {
+            cache: 'no-store',
+            signal: AbortSignal.timeout ? AbortSignal.timeout(2500) : undefined,
+          });
+          if (!response.ok) return;
+          const data = await response.json();
+          for (const record of data.messages || []) {
+            const msg = historyToMessage(record);
+            if (!nodes.has(msg.id)) addMsg(msg);
+          }
+        } catch (error) {
+          console.debug('历史弹幕加载失败，继续实时弹幕', error);
+        }
+      }
+
+      function updateMsg(id, values) {
+        const old = nodes.get(id);
+        if (!old) return;
+        Object.assign(old, {});
+        if (values.translation && old.querySelector('.body')) {
+          old.querySelector('.body').dataset.translation = values.translation;
+        }
+      }
+
+      function delMsgs(ids) {
+        for (const id of ids || []) {
+          nodes.get(id)?.remove();
+          nodes.delete(id);
+        }
+        scrollBottom();
+      }
+
+      class Handler extends blcsdk.MsgHandler {
+        addMsg(msg) { addMsg(msg); }
+        updateMsg(id, values) { updateMsg(id, values); }
+        delMsgs(ids) { delMsgs(ids); }
+      }
+
+      (async () => {
+        await loadHistory();
+        await blcsdk.init({ noCssInjection: true });
+        blcsdk.setMsgHandler(new Handler());
+      })().catch(error => {
+        root.innerHTML = `<div class="empty">模板连接失败</div>`;
+        console.error(error);
+      });
+    })();
+  </script>
+</body>
+</html>

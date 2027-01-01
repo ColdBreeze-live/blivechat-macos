@@ -1,0 +1,9 @@
+config.ini
+data/database.db
+data/*.db*
+.venv/
+__pycache__/
+log/*
+frontend/node_modules/
+frontend/.env*
+.DS_Store
